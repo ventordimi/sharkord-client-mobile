@@ -1,0 +1,100 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Version of the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(sed -n 's/^name=//p' version.properties)" = "$GITHUB_REF_NAME"
+      - name: Android SDK
+        run: |
+          manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$manager" --licenses > /dev/null || true
+          "$manager" --install "platforms;android-36" "build-tools;35.0.0" > /dev/null
+      - name: Screens
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+      - name: Signing key
+        id: key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "no signing secrets: the APK gets a debug key and is not released"
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=sharkord"
+            echo "ANDROID_KEY_PASSWORD=$KEYSTORE_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+      - name: App
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/sharkord-$(sed -n 's/^name=//p' version.properties).apk"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sharkord-apk
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # alone may write to the repository
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && needs.apk.outputs.signed == 'yes'
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
+          gh release upload "$TAG" out/* --clobber

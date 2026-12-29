@@ -1,0 +1,6 @@
+<paths>
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="clipboard" path="clipboard/" />
+    <files-path name="files" path="files/" />
+    <files-path name="plugins" path="plugin-data/" />
+</paths>
