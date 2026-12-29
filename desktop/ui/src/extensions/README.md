@@ -57,5 +57,3 @@ components of Sharkord are in `window.__SHARKORD_APP__.modules`, see `sdk.js`, a
 the SDK of Sharkord has it (`__SHARKORD_REACT__` and the others). A plugin must not bring its own.
 
 Notifications of messages with a picture and buttons to answer are in `../notices.js`.
-
-The plugin for Delta Chat is one of these.
